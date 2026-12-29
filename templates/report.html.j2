@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>VAPT Report - {{ target }}</title>
+<style>
+  :root {
+    --critical: #7a0010; --high: #c0392b; --medium: #e67e22; --low: #2980b9; --info: #7f8c8d;
+  }
+  body { font-family: -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 0; padding: 0; background: #f4f5f7; color: #222; }
+  header { background: #111827; color: white; padding: 24px 32px; }
+  header h1 { margin: 0 0 4px 0; font-size: 22px; }
+  header .meta { color: #9ca3af; font-size: 13px; }
+  .container { max-width: 1100px; margin: 24px auto; padding: 0 16px; }
+  .summary-cards { display: flex; gap: 12px; margin-bottom: 24px; flex-wrap: wrap; }
+  .card { flex: 1; min-width: 110px; background: white; border-radius: 8px; padding: 14px 16px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); text-align: center; }
+  .card .count { font-size: 28px; font-weight: 700; }
+  .card .label { font-size: 12px; color: #555; text-transform: uppercase; letter-spacing: 0.03em; }
+  .sev-Critical .count { color: var(--critical); }
+  .sev-High .count { color: var(--high); }
+  .sev-Medium .count { color: var(--medium); }
+  .sev-Low .count { color: var(--low); }
+  .sev-Info .count { color: var(--info); }
+  .finding { background: white; border-radius: 8px; margin-bottom: 10px; box-shadow: 0 1px 3px rgba(0,0,0,0.06); overflow: hidden; }
+  .finding-header { padding: 12px 16px; display: flex; justify-content: space-between; align-items: center; cursor: pointer; }
+  .badge { display: inline-block; padding: 3px 10px; border-radius: 12px; font-size: 11px; font-weight: 700; color: white; text-transform: uppercase; margin-right: 8px; }
+  .badge-Critical { background: var(--critical); }
+  .badge-High { background: var(--high); }
+  .badge-Medium { background: var(--medium); }
+  .badge-Low { background: var(--low); }
+  .badge-Info { background: var(--info); }
+  .finding-body { padding: 0 16px 14px 16px; display: none; font-size: 14px; line-height: 1.5; }
+  .finding.open .finding-body { display: block; }
+  .finding-body table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  .finding-body td { padding: 4px 0; vertical-align: top; }
+  .finding-body td.k { width: 140px; color: #555; font-weight: 600; }
+  .finding-body pre { background: #f6f6f6; padding: 8px; border-radius: 4px; overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
+  .module-section h2 { font-size: 16px; border-bottom: 2px solid #ddd; padding-bottom: 6px; margin-top: 32px; }
+  .owasp-tag { font-size: 11px; color: #555; background: #eef1f5; border-radius: 4px; padding: 2px 6px; margin-right: 6px; }
+  .notes, .errors { background: #fffbea; border-left: 4px solid #e6c200; padding: 10px 14px; border-radius: 4px; margin-bottom: 8px; font-size: 13px; }
+  .errors { background: #fff0f0; border-left-color: #c0392b; }
+  footer { text-align: center; color: #888; font-size: 12px; padding: 24px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>VAPT Report — {{ target }}</h1>
+  <div class="meta">Generated {{ generated_at }} · vaptkit v{{ version }} · Modules run: {{ modules_run|join(', ') }}</div>
+</header>
+<div class="container">
+
+  <div class="summary-cards">
+    {% for sev, count in severity_counts.items() %}
+    <div class="card sev-{{ sev }}">
+      <div class="count">{{ count }}</div>
+      <div class="label">{{ sev }}</div>
+    </div>
+    {% endfor %}
+  </div>
+
+  {% if global_notes %}
+  <div class="notes"><strong>Notes:</strong>
+    <ul>{% for n in global_notes %}<li>{{ n }}</li>{% endfor %}</ul>
+  </div>
+  {% endif %}
+
+  {% if global_errors %}
+  <div class="errors"><strong>Errors during scan:</strong>
+    <ul>{% for e in global_errors %}<li>{{ e }}</li>{% endfor %}</ul>
+  </div>
+  {% endif %}
+
+  {% for module_name, module_data in modules.items() %}
+  <div class="module-section">
+    <h2>{{ module_name }} <small style="color:#888;font-weight:normal;">({{ module_data.findings|length }} finding(s))</small></h2>
+    {% for f in module_data.findings %}
+    <div class="finding">
+      <div class="finding-header" onclick="this.parentElement.classList.toggle('open')">
+        <div>
+          <span class="badge badge-{{ f.severity }}">{{ f.severity }}</span>
+          <strong>{{ f.title }}</strong>
+        </div>
+        <div>
+          {% if f.owasp_2025 %}<span class="owasp-tag">{{ f.owasp_2025 }}</span>{% endif %}
+        </div>
+      </div>
+      <div class="finding-body">
+        <p>{{ f.description }}</p>
+        <table>
+          <tr><td class="k">Finding ID</td><td>{{ f.id }}</td></tr>
+          {% if f.owasp_2025 %}<tr><td class="k">OWASP 2025</td><td>{{ f.owasp_2025 }}</td></tr>{% endif %}
+          {% if f.owasp_2021 %}<tr><td class="k">OWASP 2021</td><td>{{ f.owasp_2021 }}</td></tr>{% endif %}
+          {% if f.cwe %}<tr><td class="k">CWE</td><td>{{ f.cwe }}</td></tr>{% endif %}
+          <tr><td class="k">Evidence</td><td><pre>{{ f.evidence }}</pre></td></tr>
+          <tr><td class="k">Remediation</td><td>{{ f.remediation }}</td></tr>
+          {% if f.not_externally_verifiable %}<tr><td class="k">Note</td><td><em>Not externally verifiable — requires manual/internal review.</em></td></tr>{% endif %}
+        </table>
+      </div>
+    </div>
+    {% else %}
+    <p style="color:#888;">No findings from this module.</p>
+    {% endfor %}
+    {% if module_data.notes %}
+    <div class="notes"><ul>{% for n in module_data.notes %}<li>{{ n }}</li>{% endfor %}</ul></div>
+    {% endif %}
+  </div>
+  {% endfor %}
+
+</div>
+<footer>
+  Generated by vaptkit — automated recon/scanning layer only. This report does not replace manual
+  penetration testing, business-logic review, or authorization/scope verification by a qualified assessor.
+</footer>
+<script>
+  // Open Critical/High findings by default
+  document.querySelectorAll('.finding').forEach(el => {
+    if (el.querySelector('.badge-Critical') || el.querySelector('.badge-High')) {
+      el.classList.add('open');
+    }
+  });
+</script>
+</body>
+</html>
