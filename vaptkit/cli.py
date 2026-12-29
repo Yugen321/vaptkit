@@ -11,6 +11,7 @@ import sys
 import click
 import yaml
 
+from .core.burp_interop import BurpTrafficRecorder, burp_proxy_config
 from .core.httpclient import ScopedSession
 from .core.scope import ScopeError, load_scope
 from .modules import OWASP_COVERED_BY, REGISTRY
@@ -62,11 +63,24 @@ def list_modules():
         click.echo(f"  {cat:<10} -> {', '.join(mods)}")
 
 
-def _build_session(scope_path: str, confirm: bool, rate: float):
+def _build_session(scope_path: str, confirm: bool, rate: float, burp_proxy_addr=None, burp_export=None):
     guard = load_scope(scope_path, confirm)
     guard.config.max_requests_per_second = rate or guard.config.max_requests_per_second
-    session = ScopedSession(guard, max_per_second=guard.config.max_requests_per_second)
-    return guard, session
+
+    burp_proxy = None
+    if burp_proxy_addr:
+        host, _, port = burp_proxy_addr.partition(":")
+        burp_proxy = burp_proxy_config(host or "127.0.0.1", int(port) if port else 8080)
+
+    recorder = BurpTrafficRecorder() if burp_export else None
+
+    session = ScopedSession(
+        guard,
+        max_per_second=guard.config.max_requests_per_second,
+        burp_proxy=burp_proxy,
+        burp_recorder=recorder,
+    )
+    return guard, session, recorder
 
 
 @cli.command()
@@ -77,19 +91,24 @@ def _build_session(scope_path: str, confirm: bool, rate: float):
 @click.option("--rate", default=5.0, help="Max requests/second.")
 @click.option("--json-out", default=None, help="Write JSON report to this path.")
 @click.option("--html-out", default=None, help="Write HTML report to this path.")
-def run(module_name: str, target: str, scope_path: str, confirm_authorized: bool, rate: float, json_out, html_out):
+@click.option("--module-opt", "module_opts", multiple=True, help="Module option as key=value (repeatable), e.g. --module-opt secret_markers=BLUEFALCON.")
+@click.option("--burp-proxy", default=None, help="Route traffic through a Burp proxy, e.g. 127.0.0.1:8080.")
+@click.option("--burp-export", default=None, help="Write a Burp-importable XML of all traffic to this path.")
+def run(module_name: str, target: str, scope_path: str, confirm_authorized: bool, rate: float, json_out, html_out,
+        module_opts, burp_proxy, burp_export):
     """Run a single module against TARGET."""
     if module_name not in REGISTRY:
         click.echo(f"Unknown module '{module_name}'. See `vaptkit list-modules`.", err=True)
         sys.exit(2)
 
     try:
-        guard, session = _build_session(scope_path, confirm_authorized, rate)
+        guard, session, recorder = _build_session(scope_path, confirm_authorized, rate, burp_proxy, burp_export)
     except (ScopeError, FileNotFoundError) as exc:
         click.echo(f"Refusing to run: {exc}", err=True)
         sys.exit(1)
 
-    module = REGISTRY[module_name](guard, session)
+    options = _parse_module_opts(module_opts)
+    module = REGISTRY[module_name](guard, session, options)
     click.echo(f"Running module '{module_name}' against {target} ...")
     try:
         result = module.run(target)
@@ -107,6 +126,21 @@ def run(module_name: str, target: str, scope_path: str, confirm_authorized: bool
     if html_out:
         builder.write_html(html_out)
         click.echo(f"HTML report written to {html_out}")
+    if burp_export and recorder:
+        recorder.write(burp_export)
+        click.echo(f"Burp-importable traffic export written to {burp_export} ({len(recorder.entries)} requests)")
+
+
+def _parse_module_opts(module_opts) -> dict:
+    options = {}
+    for opt in module_opts:
+        if "=" not in opt:
+            continue
+        key, _, value = opt.partition("=")
+        if "," in value:
+            value = value.split(",")
+        options[key] = value
+    return options
 
 
 @cli.command()
@@ -117,15 +151,20 @@ def run(module_name: str, target: str, scope_path: str, confirm_authorized: bool
 @click.option("--modules", default=None, help="Comma-separated subset of modules to run (default: all).")
 @click.option("--json-out", default="reports/report.json", help="Path for combined JSON report.")
 @click.option("--html-out", default="reports/report.html", help="Path for combined HTML report.")
-def full(target: str, scope_path: str, confirm_authorized: bool, rate: float, modules, json_out, html_out):
-    """Run the full module suite (all OWASP Top 10:2025 + recon modules) against TARGET."""
+@click.option("--burp-proxy", default=None, help="Route traffic through a Burp proxy, e.g. 127.0.0.1:8080.")
+@click.option("--burp-export", default=None, help="Write a Burp-importable XML of all traffic to this path.")
+def full(target: str, scope_path: str, confirm_authorized: bool, rate: float, modules, json_out, html_out,
+          burp_proxy, burp_export):
+    """Run the full module suite (all OWASP Top 10:2025 + recon modules) against TARGET.
+    Exploitation modules (exploit-*) are excluded by default -- opt in via --modules."""
     try:
-        guard, session = _build_session(scope_path, confirm_authorized, rate)
+        guard, session, recorder = _build_session(scope_path, confirm_authorized, rate, burp_proxy, burp_export)
     except (ScopeError, FileNotFoundError) as exc:
         click.echo(f"Refusing to run: {exc}", err=True)
         sys.exit(1)
 
-    selected = list(REGISTRY.keys())
+    from .modules import EXPLOIT_MODULES
+    selected = [m for m in REGISTRY.keys() if m not in EXPLOIT_MODULES]
     if modules:
         requested = [m.strip() for m in modules.split(",")]
         unknown = [m for m in requested if m not in REGISTRY]
@@ -152,6 +191,9 @@ def full(target: str, scope_path: str, confirm_authorized: bool, rate: float, mo
     builder.write_json(json_out)
     builder.write_html(html_out)
     click.echo(f"\nCombined reports written:\n  JSON: {json_out}\n  HTML: {html_out}")
+    if burp_export and recorder:
+        recorder.write(burp_export)
+        click.echo(f"Burp-importable traffic export written to {burp_export} ({len(recorder.entries)} requests)")
 
 
 def _print_summary(result) -> None:

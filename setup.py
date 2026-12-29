@@ -11,6 +11,7 @@ setup(
         "PyYAML>=6.0",
         "Jinja2>=3.1",
         "beautifulsoup4>=4.12",
+        "PyJWT>=2.8",
     ],
     entry_points={
         "console_scripts": [

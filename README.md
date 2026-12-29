@@ -70,6 +70,13 @@ vaptkit list-modules
 | `owasp-a08` | Software/Data Integrity: missing SRI, mixed content |
 | `owasp-a09` | Logging & Alerting: always flags as "requires manual review" — not externally testable |
 | `owasp-a10` | Mishandling of Exceptional Conditions: oversized input, malformed body handling |
+| `exploit-sqli` | **(opt-in)** Confirmed SQL injection: error-based, boolean-blind, UNION extraction, time-based blind |
+| `exploit-xss` | **(opt-in)** Confirmed reflected XSS via filter-evasion techniques |
+| `exploit-cmdi` | **(opt-in)** Confirmed OS command injection via separator-evasion techniques |
+| `exploit-upload` | **(opt-in)** Confirmed unrestricted file upload via extension/content-type bypass |
+| `exploit-csrf` | **(opt-in)** Missing/static/replayable CSRF token detection |
+| `exploit-api` | **(opt-in)** OWASP API Security Top 10: BOLA, weak JWT, mass assignment, BFLA, rate limiting |
+| `exploit-llm` | **(opt-in)** OWASP Top 10 for LLM Apps: prompt injection, secret/hidden-context leakage, unsafe output handling, unbounded consumption |
 
 ### OWASP Top 10:2025 coverage
 
@@ -124,9 +131,105 @@ vaptkit list-modules
   attack paths, and anything requiring human judgment are out of scope for
   this tool by design.
 
+## Exploitation engine (opt-in)
+
+Beyond the recon/detection modules above, vaptkit has an **exploitation-grade
+engine** that confirms real exploitation rather than flagging a suspicious
+signal — it tries increasingly evasive bypass techniques (case variation,
+nested-keyword tricks, alternate separators/encodings) the same way a real
+weak filter gets defeated, and only reports a finding when it has concrete
+proof (extracted data, executed command output, a persisted privilege
+change, a leaked secret).
+
+These are **not run by default** in `vaptkit full` — they're noisier
+(multiple payload attempts per parameter) and more intrusive. Run them
+explicitly:
+
+```bash
+# SQL injection: error-based, boolean-blind, UNION extraction, time-based
+vaptkit run exploit-sqli "https://target/page?id=1" --confirm-authorized
+
+# Reflected XSS: tag/case/event-handler bypass techniques
+vaptkit run exploit-xss "https://target/search?q=test" --confirm-authorized
+
+# OS command injection: separator-evasion techniques
+vaptkit run exploit-cmdi "https://target/ping?host=127.0.0.1" --confirm-authorized
+
+# Unrestricted file upload: extension/content-type bypass (harmless marker payload only)
+vaptkit run exploit-upload "https://target/upload" --confirm-authorized
+
+# CSRF: missing/static/replayable token detection
+vaptkit run exploit-csrf "https://target/settings" --confirm-authorized
+
+# API security (OWASP API Top 10): BOLA, weak JWT, mass assignment, BFLA, rate limiting
+vaptkit run exploit-api "https://target/api" --confirm-authorized \
+  --module-opt resource_path=/users/{id} --module-opt own_id=2 --module-opt other_id=1 \
+  --module-opt token=<your-own-account-jwt> --module-opt admin_path=/admin/stats
+
+# LLM/AI security (OWASP Top 10 for LLM Apps): prompt injection, secret leakage,
+# unsafe output handling, unbounded consumption
+vaptkit run exploit-llm "https://target/api/chat" --confirm-authorized \
+  --module-opt secret_markers=YOUR_KNOWN_SECRET_STRING
+```
+
+Or add them to a `full` run explicitly via `--modules`:
+
+```bash
+vaptkit full https://target --confirm-authorized \
+  --modules headers,tls,misconfig,exploit-sqli,exploit-xss,exploit-cmdi
+```
+
+### Why "Impossible" mode never gets "penetrated"
+
+DVWA-style "Impossible" security levels use parameterized queries, real
+CSRF tokens, output encoding, and strict validation specifically so no
+payload works. That's the designers' point — it's the reference
+implementation of secure code, not a harder puzzle. No tool, including this
+one, "penetrates" a target with no actual vulnerability; a clean result at
+that level is success, not a limitation. The exploitation engine is
+validated (see `tests/test_exploit_engine.py`) to confirm real exploits at
+Low/Medium/High and to report clean, with no false positive, at Impossible.
+
+### Local lab for development/validation
+
+`labs/vulnlab.py` is a small Flask app replicating DVWA-style Low/Medium/
+High/Impossible behavior for SQLi, command injection, and XSS, plus a
+vulnerable REST API (BOLA, weak JWT, mass assignment) and a stub LLM chat
+endpoint (prompt injection, secret leakage) — all without needing Docker.
+It's what the exploitation engine is validated against.
+
+```bash
+pip install -r labs/requirements.txt
+python3 labs/vulnlab.py            # listens on 127.0.0.1:5005
+curl -X POST http://127.0.0.1:5005/dvwa/security -d "level=high"   # low|medium|high|impossible
+```
+
+Never deploy this lab anywhere but localhost — it's intentionally vulnerable.
+
+### Burp Suite interoperability
+
+vaptkit doesn't embed Burp Suite (a separate commercial product), but it
+interoperates with it:
+
+- **Live proxy mode**: route every request vaptkit makes through a running
+  Burp instance so it appears in Burp's Proxy history for manual follow-up
+  in Repeater/Intruder: `--burp-proxy 127.0.0.1:8080` (Burp's default proxy
+  port). You'll need Burp running locally and its CA trusted for HTTPS
+  targets, or just use HTTP targets / accept that TLS verification is
+  skipped for proxied traffic (vaptkit does this automatically when
+  `--burp-proxy` is set, since Burp intercepts with its own CA).
+- **Traffic export**: `--burp-export path/to/export.xml` writes every
+  request/response vaptkit made to a Burp-importable XML file (same schema
+  as Burp's own Proxy history export) — import via Burp's Proxy > HTTP
+  history > "Import", or Target > Site map > "Add item", to replay any
+  finding in Repeater without needing the live target again.
+
+Both flags work on `vaptkit run` and `vaptkit full`.
+
 ## Development
 
 ```bash
 pip install -e . pytest
+pip install -r labs/requirements.txt   # needed for exploit-engine tests
 pytest tests/ -v
 ```

@@ -37,9 +37,17 @@ class RateLimiter:
 
 
 class ScopedSession:
-    """requests.Session wrapper that enforces scope + rate limit on every call."""
+    """requests.Session wrapper that enforces scope + rate limit on every call.
 
-    def __init__(self, scope_guard, max_per_second: float = 5, verify_tls: bool = True):
+    Optionally routes traffic through a local Burp Suite proxy (burp_proxy=
+    {"http": "http://127.0.0.1:8080", "https": "http://127.0.0.1:8080"}) so
+    every request is visible live in Burp's Proxy history, and/or records
+    every request/response pair for later export to a Burp-importable file
+    (burp_recorder=BurpTrafficRecorder() instance).
+    """
+
+    def __init__(self, scope_guard, max_per_second: float = 5, verify_tls: bool = True,
+                 burp_proxy: dict | None = None, burp_recorder=None):
         self.scope_guard = scope_guard
         self.rate_limiter = RateLimiter(max_per_second)
         self.session = requests.Session()
@@ -47,6 +55,15 @@ class ScopedSession:
         self.session.mount("http://", HTTPAdapter(max_retries=1))
         self.session.mount("https://", HTTPAdapter(max_retries=1))
         self.verify_tls = verify_tls
+        self.burp_proxy = burp_proxy
+        self.burp_recorder = burp_recorder
+        if burp_proxy:
+            self.session.proxies.update(burp_proxy)
+            # Burp's proxy presents its own CA cert for HTTPS interception;
+            # verifying against the public CA bundle would fail every HTTPS
+            # request. The user must install/trust Burp's CA, or we skip TLS
+            # verification for traffic explicitly routed through the proxy.
+            self.verify_tls = False
 
     def request(self, method: str, url: str, **kwargs):
         self.scope_guard.check(url)
@@ -54,7 +71,10 @@ class ScopedSession:
         kwargs.setdefault("timeout", DEFAULT_TIMEOUT)
         kwargs.setdefault("verify", self.verify_tls)
         kwargs.setdefault("allow_redirects", False)  # inspect redirects manually
-        return self.session.request(method, url, **kwargs)
+        resp = self.session.request(method, url, **kwargs)
+        if self.burp_recorder is not None:
+            self.burp_recorder.record(resp)
+        return resp
 
     def get(self, url: str, **kwargs):
         return self.request("GET", url, **kwargs)

@@ -5,4 +5,7 @@ __pycache__/
 *.egg-info/
 reports/*.json
 reports/*.html
+reports/*.xml
 scope.yaml
+scope_lab.yaml
+*.yaml.bak
